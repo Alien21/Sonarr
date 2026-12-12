@@ -304,8 +304,8 @@ namespace NzbDrone.Core.Test.MediaFiles.EpisodeImport.ManualImportServiceTests
                   .Returns(new List<EpisodeHistory>());
 
             Mocker.GetMock<IParsingService>()
-                  .Setup(s => s.GetSeries(_trackedDownload.DownloadItem.Title))
-                  .Returns(_trackedDownload.RemoteEpisode.Series);
+                  .Setup(s => s.GetSeriesMatch(_trackedDownload.DownloadItem.Title))
+                  .Returns(new FindSeriesResult(_trackedDownload.RemoteEpisode.Series, SeriesMatchType.Title));
 
             Mocker.GetMock<IConfigService>()
                   .SetupGet(s => s.AnalyzeCompletedDownloadFiles)

@@ -6,7 +6,6 @@ using System.Net.Security;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -29,10 +28,6 @@ namespace Sonarr.Http.Authentication
 
         private static readonly Regex CookieNameRegex =
             new Regex(@"[^a-z0-9]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-        private static readonly Lock BackchannelHttpHandlerLock = new();
-
-        private static SocketsHttpHandler _backchannelHttpHandler;
 
         public static AuthenticationBuilder AddAppAuthentication(this IServiceCollection services)
         {
@@ -77,7 +72,7 @@ namespace Sonarr.Http.Authentication
         private static AuthenticationBuilder AddOidc(this AuthenticationBuilder authenticationBuilder, string name)
         {
             authenticationBuilder.Services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
-                .Configure<IConfigFileProvider>((options, configFileProvider) =>
+                .Configure<IConfigFileProvider, IOidcBackchannelLogoutService>((options, configFileProvider, backchannelLogoutService) =>
                 {
                     var instanceName = GetCleanInstanceName(configFileProvider.InstanceName);
 
@@ -85,7 +80,7 @@ namespace Sonarr.Http.Authentication
                     options.AccessDeniedPath = "/login?loginFailed=true";
                     options.LoginPath = "/login";
                     options.ReturnUrlParameter = "returnUrl";
-                    options.ExpireTimeSpan = TimeSpan.FromDays(7);
+                    options.ExpireTimeSpan = AuthenticationConfigurationExtensions.OidcSessionLifetime;
                     options.SlidingExpiration = true;
                     options.Cookie.IsEssential = true;
                     options.Events.OnValidatePrincipal = context =>
@@ -94,7 +89,8 @@ namespace Sonarr.Http.Authentication
 
                         if (configFileProvider.EffectiveAuthenticationMethod() == AuthenticationType.Oidc &&
                             configuredUser.IsNotNullOrWhiteSpace() &&
-                            string.Equals(context.Principal?.FindFirst("user")?.Value, configuredUser, StringComparison.OrdinalIgnoreCase))
+                            string.Equals(context.Principal?.FindFirst("user")?.Value, configuredUser, StringComparison.OrdinalIgnoreCase) &&
+                            !backchannelLogoutService.IsLoggedOut(context.Principal, context.Properties.IssuedUtc))
                         {
                             return Task.CompletedTask;
                         }
@@ -128,7 +124,7 @@ namespace Sonarr.Http.Authentication
                     options.ClientSecret = configFileProvider.OidcClientSecret;
                     options.ResponseType = "code";
                     options.ResponseMode = "query";
-                    options.BackchannelHttpHandler = GetBackchannelHttpHandler(certificateValidationService);
+                    options.BackchannelHttpHandler = CreateBackchannelHttpHandler(certificateValidationService);
                     options.Scope.Clear();
 
                     foreach (var scope in AuthenticationConfigurationExtensions.GetOidcScopes(configFileProvider.OidcScopes).Distinct(StringComparer.Ordinal))
@@ -205,18 +201,15 @@ namespace Sonarr.Http.Authentication
                 .AddOpenIdConnect(name, options => { });
         }
 
-        private static SocketsHttpHandler GetBackchannelHttpHandler(ICertificateValidationService certificateValidationService)
+        private static HttpMessageHandler CreateBackchannelHttpHandler(ICertificateValidationService certificateValidationService)
         {
-            lock (BackchannelHttpHandlerLock)
+            return new JsonContentTypeHandler(new SocketsHttpHandler
             {
-                return _backchannelHttpHandler ??= new SocketsHttpHandler
+                SslOptions = new SslClientAuthenticationOptions
                 {
-                    SslOptions = new SslClientAuthenticationOptions
-                    {
-                        RemoteCertificateValidationCallback = certificateValidationService.ShouldByPassValidationError
-                    }
-                };
-            }
+                    RemoteCertificateValidationCallback = certificateValidationService.ShouldByPassValidationError
+                }
+            });
         }
 
         private static AuthenticationBuilder AddForms(this AuthenticationBuilder authenticationBuilder, string name)

@@ -15,11 +15,12 @@ namespace NzbDrone.Core.Parser
     public interface IParsingService
     {
         Series GetSeries(string title);
-        RemoteEpisode Map(ParsedEpisodeInfo parsedEpisodeInfo, int tvdbId, int tvRageId, string imdbId, SearchCriteriaBase searchCriteria = null);
+        FindSeriesResult GetSeriesMatch(string title);
+        RemoteEpisode Map(ParsedEpisodeInfo parsedEpisodeInfo, int tvdbId, int tvRageId, string imdbId, int tmdbId, SearchCriteriaBase searchCriteria = null);
         RemoteEpisode Map(ParsedEpisodeInfo parsedEpisodeInfo, Series series);
         RemoteEpisode Map(ParsedEpisodeInfo parsedEpisodeInfo, int seriesId, IEnumerable<int> episodeIds);
         List<Episode> GetEpisodes(ParsedEpisodeInfo parsedEpisodeInfo, Series series, bool sceneSource, SearchCriteriaBase searchCriteria = null);
-        ParsedEpisodeInfo ParseSpecialEpisodeTitle(ParsedEpisodeInfo parsedEpisodeInfo, string releaseTitle, int tvdbId, int tvRageId, string imdbId, SearchCriteriaBase searchCriteria = null);
+        ParsedEpisodeInfo ParseSpecialEpisodeTitle(ParsedEpisodeInfo parsedEpisodeInfo, string releaseTitle, int tvdbId, int tvRageId, string imdbId, int tmdbId, SearchCriteriaBase searchCriteria = null);
         ParsedEpisodeInfo ParseSpecialEpisodeTitle(ParsedEpisodeInfo parsedEpisodeInfo, string releaseTitle, Series series);
     }
 
@@ -46,37 +47,65 @@ namespace NzbDrone.Core.Parser
 
         public Series GetSeries(string title)
         {
+            return GetSeriesMatch(title).Series;
+        }
+
+        public FindSeriesResult GetSeriesMatch(string title)
+        {
+            var ambiguousSeries = new List<Series>();
+            var result = FindSeriesByTitle(title, ambiguousSeries);
+
+            if (result.Series == null && ambiguousSeries.Any())
+            {
+                _logger.Debug("Title {0} matches multiple series: {1}", title, string.Join(", ", ambiguousSeries));
+                result.AmbiguousSeries = ambiguousSeries;
+            }
+
+            return result;
+        }
+
+        private FindSeriesResult FindSeriesByTitle(string title, List<Series> ambiguousSeries)
+        {
             var parsedEpisodeInfo = Parser.ParseTitle(title, _configService.ParseTvdbIdFromReleaseName, _configService.ParseEpisodeNumberOnlyAsSeasonOne);
 
             if (parsedEpisodeInfo == null)
             {
-                return _seriesService.FindByTitle(title);
+                return CreateResult(SelectTitleMatch(_seriesService.FindAllByTitle(title), ambiguousSeries), SeriesMatchType.Title);
             }
 
-            var tvdbId = parsedEpisodeInfo.TvdbId ?? _sceneMappingService.FindTvdbId(parsedEpisodeInfo.SeriesTitle, parsedEpisodeInfo.ReleaseTitle, parsedEpisodeInfo.SeasonNumbers.FirstOrDefault(-1));
+            if (parsedEpisodeInfo.TvdbId.HasValue)
+            {
+                return CreateResult(_seriesService.FindByTvdbId(parsedEpisodeInfo.TvdbId.Value), SeriesMatchType.Id);
+            }
+
+            var tvdbId = _sceneMappingService.FindTvdbId(parsedEpisodeInfo.SeriesTitle, parsedEpisodeInfo.ReleaseTitle, parsedEpisodeInfo.SeasonNumbers.FirstOrDefault(-1));
 
             if (tvdbId.HasValue)
             {
-                return _seriesService.FindByTvdbId(tvdbId.Value);
+                return CreateResult(_seriesService.FindByTvdbId(tvdbId.Value), SeriesMatchType.Alias);
             }
 
-            var series = _seriesService.FindByTitle(parsedEpisodeInfo.SeriesTitle);
+            var series = SelectTitleMatch(_seriesService.FindAllByTitle(parsedEpisodeInfo.SeriesTitle), ambiguousSeries);
 
             if (series == null && parsedEpisodeInfo.SeriesTitleInfo.AllTitles != null)
             {
-                series = GetSeriesByAllTitles(parsedEpisodeInfo);
+                series = GetSeriesByAllTitles(parsedEpisodeInfo, ambiguousSeries);
             }
 
             if (series == null)
             {
-                series = _seriesService.FindByTitle(parsedEpisodeInfo.SeriesTitleInfo.TitleWithoutYear,
-                                                    parsedEpisodeInfo.SeriesTitleInfo.Year);
+                series = SelectTitleMatch(_seriesService.FindAllByTitle(parsedEpisodeInfo.SeriesTitleInfo.TitleWithoutYear, parsedEpisodeInfo.SeriesTitleInfo.Year), ambiguousSeries);
             }
 
-            return series;
+            return CreateResult(series, SeriesMatchType.Title);
         }
 
-        private Series GetSeriesByAllTitles(ParsedEpisodeInfo parsedEpisodeInfo)
+        private static FindSeriesResult CreateResult(Series series, SeriesMatchType matchType)
+        {
+            return new FindSeriesResult(series, series == null ? SeriesMatchType.Unknown : matchType);
+        }
+
+        private Series GetSeriesByAllTitles(ParsedEpisodeInfo parsedEpisodeInfo, List<Series> ambiguousSeries)
         {
             var year = parsedEpisodeInfo.SeriesTitleInfo.Year;
             Series foundSeries = null;
@@ -89,18 +118,18 @@ namespace NzbDrone.Core.Parser
 
                 if (year > 0)
                 {
-                    series = _seriesService.FindByTitle(title, year);
+                    series = SelectTitleMatch(_seriesService.FindAllByTitle(title, year), ambiguousSeries);
 
                     // Fall back to title + year being part of the title, this will allow
                     // matching series with the same name that include the year in the title.
                     if (series == null)
                     {
-                        series = _seriesService.FindByTitle($"{title} {year}");
+                        series = SelectTitleMatch(_seriesService.FindAllByTitle($"{title} {year}"), ambiguousSeries);
                     }
                 }
                 else
                 {
-                    series = _seriesService.FindByTitle(title);
+                    series = SelectTitleMatch(_seriesService.FindAllByTitle(title), ambiguousSeries);
                 }
 
                 var tvdbId = series?.TvdbId;
@@ -157,14 +186,14 @@ namespace NzbDrone.Core.Parser
             return null;
         }
 
-        public RemoteEpisode Map(ParsedEpisodeInfo parsedEpisodeInfo, int tvdbId, int tvRageId, string imdbId, SearchCriteriaBase searchCriteria = null)
+        public RemoteEpisode Map(ParsedEpisodeInfo parsedEpisodeInfo, int tvdbId, int tvRageId, string imdbId, int tmdbId, SearchCriteriaBase searchCriteria = null)
         {
-            return Map(parsedEpisodeInfo, tvdbId, tvRageId, imdbId, null, searchCriteria);
+            return Map(parsedEpisodeInfo, tvdbId, tvRageId, imdbId, tmdbId, null, searchCriteria);
         }
 
         public RemoteEpisode Map(ParsedEpisodeInfo parsedEpisodeInfo, Series series)
         {
-            return Map(parsedEpisodeInfo, 0, 0, null, series, null);
+            return Map(parsedEpisodeInfo, 0, 0, null, 0, series, null);
         }
 
         public RemoteEpisode Map(ParsedEpisodeInfo parsedEpisodeInfo, int seriesId, IEnumerable<int> episodeIds)
@@ -177,7 +206,7 @@ namespace NzbDrone.Core.Parser
                    };
         }
 
-        private RemoteEpisode Map(ParsedEpisodeInfo parsedEpisodeInfo, int tvdbId, int tvRageId, string imdbId, Series series, SearchCriteriaBase searchCriteria)
+        private RemoteEpisode Map(ParsedEpisodeInfo parsedEpisodeInfo, int tvdbId, int tvRageId, string imdbId, int tmdbId, Series series, SearchCriteriaBase searchCriteria)
         {
             int? seasonNumber = parsedEpisodeInfo.SeasonNumbers.Any() ? parsedEpisodeInfo.SeasonNumbers.First() : null;
             var sceneMapping = _sceneMappingService.FindSceneMapping(parsedEpisodeInfo.SeriesTitle, parsedEpisodeInfo.ReleaseTitle, seasonNumber ?? -1);
@@ -203,12 +232,13 @@ namespace NzbDrone.Core.Parser
 
             if (series == null)
             {
-                var seriesMatch = FindSeries(parsedEpisodeInfo, tvdbId, tvRageId, imdbId, sceneMapping, searchCriteria);
+                var seriesMatch = FindSeries(parsedEpisodeInfo, tvdbId, tvRageId, imdbId, tmdbId, sceneMapping, searchCriteria);
 
                 if (seriesMatch != null)
                 {
                     series = seriesMatch.Series;
                     remoteEpisode.SeriesMatchType = seriesMatch.MatchType;
+                    remoteEpisode.AmbiguousSeries = seriesMatch.AmbiguousSeries;
                 }
             }
 
@@ -256,7 +286,7 @@ namespace NzbDrone.Core.Parser
         {
             if (sceneSource)
             {
-                var remoteEpisode = Map(parsedEpisodeInfo, 0, 0, null, series, searchCriteria);
+                var remoteEpisode = Map(parsedEpisodeInfo, 0, 0, null, 0, series, searchCriteria);
 
                 return remoteEpisode.Episodes;
             }
@@ -317,7 +347,7 @@ namespace NzbDrone.Core.Parser
             return GetStandardEpisodes(series, parsedEpisodeInfo, mappedSeasonNumber, sceneSource, searchCriteria);
         }
 
-        public ParsedEpisodeInfo ParseSpecialEpisodeTitle(ParsedEpisodeInfo parsedEpisodeInfo, string releaseTitle, int tvdbId, int tvRageId, string imdbId, SearchCriteriaBase searchCriteria = null)
+        public ParsedEpisodeInfo ParseSpecialEpisodeTitle(ParsedEpisodeInfo parsedEpisodeInfo, string releaseTitle, int tvdbId, int tvRageId, string imdbId, int tmdbId, SearchCriteriaBase searchCriteria = null)
         {
             if (searchCriteria != null)
             {
@@ -332,6 +362,11 @@ namespace NzbDrone.Core.Parser
                 }
 
                 if (imdbId.IsNotNullOrWhiteSpace() && imdbId.Equals(searchCriteria.Series.ImdbId, StringComparison.Ordinal))
+                {
+                    return ParseSpecialEpisodeTitle(parsedEpisodeInfo, releaseTitle, searchCriteria.Series);
+                }
+
+                if (tmdbId > 0 && tmdbId == searchCriteria.Series.TmdbId)
                 {
                     return ParseSpecialEpisodeTitle(parsedEpisodeInfo, releaseTitle, searchCriteria.Series);
                 }
@@ -351,12 +386,17 @@ namespace NzbDrone.Core.Parser
 
             if (series == null && tvRageId > 0)
             {
-                series = _seriesService.FindByTvRageId(tvRageId);
+                series = FindSeriesByTvRageId(tvRageId, parsedEpisodeInfo?.SeriesTitle);
             }
 
             if (series == null && imdbId.IsNotNullOrWhiteSpace())
             {
-                series = _seriesService.FindByImdbId(imdbId);
+                series = FindSeriesByImdbId(imdbId, parsedEpisodeInfo?.SeriesTitle);
+            }
+
+            if (series == null && tmdbId > 0)
+            {
+                series = FindSeriesByTmdbId(tmdbId, parsedEpisodeInfo?.SeriesTitle);
             }
 
             if (series == null)
@@ -493,7 +533,7 @@ namespace NzbDrone.Core.Parser
             return null;
         }
 
-        private FindSeriesResult FindSeries(ParsedEpisodeInfo parsedEpisodeInfo, int tvdbId, int tvRageId, string imdbId, SceneMapping sceneMapping, SearchCriteriaBase searchCriteria)
+        private FindSeriesResult FindSeries(ParsedEpisodeInfo parsedEpisodeInfo, int tvdbId, int tvRageId, string imdbId, int tmdbId, SceneMapping sceneMapping, SearchCriteriaBase searchCriteria)
         {
             Series series = null;
 
@@ -576,10 +616,23 @@ namespace NzbDrone.Core.Parser
 
                     return new FindSeriesResult(searchCriteria.Series, SeriesMatchType.Id);
                 }
+
+                if (tmdbId > 0 && tmdbId == searchCriteria.Series.TmdbId && tvdbId <= 0)
+                {
+                    _logger.ForDebugEvent()
+                           .Message("Found matching series by TMDb ID {0}, an alias may be needed for: {1}", tmdbId, parsedEpisodeInfo.SeriesTitle)
+                           .Property("TmdbId", tmdbId)
+                           .Property("ParsedEpisodeInfo", parsedEpisodeInfo)
+                           .WriteSentryWarn("TmdbIdMatch", tmdbId.ToString(), parsedEpisodeInfo.SeriesTitle)
+                           .Log();
+
+                    return new FindSeriesResult(searchCriteria.Series, SeriesMatchType.Id);
+                }
             }
 
+            var ambiguousSeries = new List<Series>();
             var matchType = SeriesMatchType.Unknown;
-            series = _seriesService.FindByTitle(parsedEpisodeInfo.SeriesTitle);
+            series = SelectTitleMatch(_seriesService.FindAllByTitle(parsedEpisodeInfo.SeriesTitle), ambiguousSeries);
 
             if (series != null)
             {
@@ -588,13 +641,13 @@ namespace NzbDrone.Core.Parser
 
             if (series == null && parsedEpisodeInfo.SeriesTitleInfo?.AllTitles != null)
             {
-                series = GetSeriesByAllTitles(parsedEpisodeInfo);
+                series = GetSeriesByAllTitles(parsedEpisodeInfo, ambiguousSeries);
                 matchType = SeriesMatchType.Title;
             }
 
             if (series == null && parsedEpisodeInfo.SeriesTitleInfo?.Year > 0)
             {
-                series = _seriesService.FindByTitle(parsedEpisodeInfo.SeriesTitleInfo.TitleWithoutYear, parsedEpisodeInfo.SeriesTitleInfo.Year);
+                series = SelectTitleMatch(_seriesService.FindAllByTitle(parsedEpisodeInfo.SeriesTitleInfo.TitleWithoutYear, parsedEpisodeInfo.SeriesTitleInfo.Year), ambiguousSeries);
                 matchType = SeriesMatchType.Title;
 
                 if (series == null)
@@ -623,7 +676,7 @@ namespace NzbDrone.Core.Parser
 
             if (series == null && tvRageId > 0 && tvdbId <= 0)
             {
-                series = _seriesService.FindByTvRageId(tvRageId);
+                series = FindSeriesByTvRageId(tvRageId, parsedEpisodeInfo?.SeriesTitle, ambiguousSeries);
 
                 if (series != null)
                 {
@@ -640,7 +693,7 @@ namespace NzbDrone.Core.Parser
 
             if (series == null && imdbId.IsNotNullOrWhiteSpace() && tvdbId <= 0)
             {
-                series = _seriesService.FindByImdbId(imdbId);
+                series = FindSeriesByImdbId(imdbId, parsedEpisodeInfo?.SeriesTitle, ambiguousSeries);
 
                 if (series != null)
                 {
@@ -653,6 +706,29 @@ namespace NzbDrone.Core.Parser
 
                     matchType = SeriesMatchType.Id;
                 }
+            }
+
+            if (series == null && tmdbId > 0 && tvdbId <= 0)
+            {
+                series = FindSeriesByTmdbId(tmdbId, parsedEpisodeInfo?.SeriesTitle, ambiguousSeries);
+
+                if (series != null)
+                {
+                    _logger.ForDebugEvent()
+                           .Message("Found matching series by TMDb ID {0}, an alias may be needed for: {1}", tmdbId, parsedEpisodeInfo.SeriesTitle)
+                           .Property("TmdbId", tmdbId)
+                           .Property("ParsedEpisodeInfo", parsedEpisodeInfo)
+                           .WriteSentryWarn("TmdbIdMatch", tmdbId.ToString(), parsedEpisodeInfo.SeriesTitle)
+                           .Log();
+
+                    matchType = SeriesMatchType.Id;
+                }
+            }
+
+            if (series == null && ambiguousSeries.Any())
+            {
+                _logger.Debug("Unable to select a series for {0}, matches multiple series: {1}", parsedEpisodeInfo.SeriesTitle, string.Join(", ", ambiguousSeries));
+                return new FindSeriesResult(null, SeriesMatchType.Unknown) { AmbiguousSeries = ambiguousSeries };
             }
 
             if (series == null)
@@ -685,6 +761,64 @@ namespace NzbDrone.Core.Parser
                     yield return translation.CleanTitle;
                 }
             }
+        }
+
+        private Series FindSeriesByTvRageId(int tvRageId, string seriesTitle, List<Series> ambiguousSeries = null)
+        {
+            return SelectSeries(_seriesService.FindByTvRageId(tvRageId), seriesTitle, ambiguousSeries);
+        }
+
+        private Series FindSeriesByImdbId(string imdbId, string seriesTitle, List<Series> ambiguousSeries = null)
+        {
+            return SelectSeries(_seriesService.FindByImdbId(imdbId), seriesTitle, ambiguousSeries);
+        }
+
+        private Series FindSeriesByTmdbId(int tmdbId, string seriesTitle, List<Series> ambiguousSeries = null)
+        {
+            return SelectSeries(_seriesService.FindByTmdbId(tmdbId), seriesTitle, ambiguousSeries);
+        }
+
+        private Series SelectSeries(List<Series> matches, string seriesTitle, List<Series> ambiguousSeries)
+        {
+            if (matches.Count <= 1)
+            {
+                return matches.FirstOrDefault();
+            }
+
+            var cleanTitle = seriesTitle?.CleanSeriesTitle();
+
+            if (cleanTitle.IsNotNullOrWhiteSpace())
+            {
+                var titleMatches = matches.Where(s => s.CleanTitle == cleanTitle || s.CleanOriginalTitle == cleanTitle).ToList();
+
+                if (titleMatches.Count == 1)
+                {
+                    return titleMatches.First();
+                }
+            }
+
+            _logger.Debug("ID matches multiple series ({0}), unable to select one for '{1}'", string.Join(", ", matches), seriesTitle);
+
+            AddAmbiguousSeries(matches, ambiguousSeries);
+
+            return null;
+        }
+
+        private static Series SelectTitleMatch(List<Series> titleMatches, List<Series> ambiguousSeries)
+        {
+            if (titleMatches.Count == 1)
+            {
+                return titleMatches.First();
+            }
+
+            AddAmbiguousSeries(titleMatches, ambiguousSeries);
+
+            return null;
+        }
+
+        private static void AddAmbiguousSeries(List<Series> matches, List<Series> ambiguousSeries)
+        {
+            ambiguousSeries?.AddRange(matches.Where(s => ambiguousSeries.All(a => a.Id != s.Id)));
         }
 
         private Episode GetDailyEpisode(Series series, string airDate, int? part, SearchCriteriaBase searchCriteria)

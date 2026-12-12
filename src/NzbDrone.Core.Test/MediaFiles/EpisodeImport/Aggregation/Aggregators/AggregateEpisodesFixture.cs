@@ -59,7 +59,7 @@ namespace NzbDrone.Core.Test.MediaFiles.EpisodeImport.Aggregation.Aggregators
             result.Should().BeSameAs(localEpisode);
             result.Episodes.Should().BeEmpty();
             Mocker.GetMock<ISeriesService>()
-                  .Verify(s => s.FindByTitle(It.IsAny<string>()), Times.Never());
+                  .Verify(s => s.FindAllByTitle(It.IsAny<string>()), Times.Never());
         }
 
         [Test]

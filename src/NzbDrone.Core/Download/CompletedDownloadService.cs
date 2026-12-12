@@ -154,7 +154,8 @@ namespace NzbDrone.Core.Download
                 return;
             }
 
-            var series = _parsingService.GetSeries(trackedDownload.DownloadItem.Title);
+            var seriesMatch = _parsingService.GetSeriesMatch(trackedDownload.DownloadItem.Title);
+            var series = seriesMatch.Series;
 
             if (series != null)
             {
@@ -193,8 +194,21 @@ namespace NzbDrone.Core.Download
 
                 if (parsed != null)
                 {
-                    trackedDownload.RemoteEpisode = _parsingService.Map(parsed, 0, 0, null);
+                    trackedDownload.RemoteEpisode = _parsingService.Map(parsed, 0, 0, null, 0);
                 }
+            }
+
+            var ambiguousSeries = seriesMatch.AmbiguousSeries.IsAmbiguous()
+                ? seriesMatch.AmbiguousSeries
+                : trackedDownload.RemoteEpisode?.AmbiguousSeries;
+
+            if (series == null && ambiguousSeries.IsAmbiguous())
+            {
+                AnalyzeCompletedDownloadFile(trackedDownload);
+                trackedDownload.Warn("Unable to import automatically. {0}", ambiguousSeries.ToAmbiguousSeriesMessage());
+                SetStateToImportBlocked(trackedDownload);
+
+                return;
             }
 
             if (trackedDownload.RemoteEpisode == null)

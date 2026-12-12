@@ -60,8 +60,8 @@ namespace NzbDrone.Core.Test.Download.CompletedDownloadServiceTests
                   .Returns(new List<EpisodeHistory>());
 
             Mocker.GetMock<IParsingService>()
-                  .Setup(s => s.GetSeries("Drone.S01E01.HDTV"))
-                  .Returns(remoteEpisode.Series);
+                  .Setup(s => s.GetSeriesMatch("Drone.S01E01.HDTV"))
+                  .Returns(new FindSeriesResult(remoteEpisode.Series, SeriesMatchType.Title));
         }
 
         private RemoteEpisode BuildRemoteEpisode()
@@ -83,8 +83,8 @@ namespace NzbDrone.Core.Test.Download.CompletedDownloadServiceTests
         private void GivenSeriesMatch()
         {
             Mocker.GetMock<IParsingService>()
-                  .Setup(s => s.GetSeries(It.IsAny<string>()))
-                  .Returns(_trackedDownload.RemoteEpisode.Series);
+                  .Setup(s => s.GetSeriesMatch(It.IsAny<string>()))
+                  .Returns(new FindSeriesResult(_trackedDownload.RemoteEpisode.Series, SeriesMatchType.Title));
         }
 
         private void GivenAutomaticImportCanAddSeries()
@@ -174,8 +174,8 @@ namespace NzbDrone.Core.Test.Download.CompletedDownloadServiceTests
             };
 
             Mocker.GetMock<IParsingService>()
-                  .Setup(s => s.GetSeries(_trackedDownload.DownloadItem.Title))
-                  .Returns((Series)null);
+                  .Setup(s => s.GetSeriesMatch(_trackedDownload.DownloadItem.Title))
+                  .Returns(new FindSeriesResult(null, SeriesMatchType.Title));
         }
 
         private void GivenABadlyNamedDownload()
@@ -190,12 +190,12 @@ namespace NzbDrone.Core.Test.Download.CompletedDownloadServiceTests
                   });
 
             Mocker.GetMock<IParsingService>()
-                  .Setup(s => s.GetSeries(It.IsAny<string>()))
-                  .Returns((Series)null);
+                  .Setup(s => s.GetSeriesMatch(It.IsAny<string>()))
+                  .Returns(new FindSeriesResult((Series)null, SeriesMatchType.Title));
 
             Mocker.GetMock<IParsingService>()
-                  .Setup(s => s.GetSeries("Droned S01E01"))
-                  .Returns(BuildRemoteEpisode().Series);
+                  .Setup(s => s.GetSeriesMatch("Droned S01E01"))
+                  .Returns(new FindSeriesResult(BuildRemoteEpisode().Series, SeriesMatchType.Title));
         }
 
         [TestCase(DownloadItemStatus.Downloading)]
@@ -266,8 +266,8 @@ namespace NzbDrone.Core.Test.Download.CompletedDownloadServiceTests
         public void should_not_process_when_there_is_a_title_mismatch()
         {
             Mocker.GetMock<IParsingService>()
-                  .Setup(s => s.GetSeries("Drone.S01E01.HDTV"))
-                  .Returns((Series)null);
+                  .Setup(s => s.GetSeriesMatch("Drone.S01E01.HDTV"))
+                  .Returns(new FindSeriesResult((Series)null, SeriesMatchType.Title));
 
             Subject.Check(_trackedDownload);
 
@@ -286,8 +286,8 @@ namespace NzbDrone.Core.Test.Download.CompletedDownloadServiceTests
                   .Returns(@"C:\TV".AsOsAgnostic());
 
             Mocker.GetMock<IParsingService>()
-                  .Setup(s => s.GetSeries("Drone.S01E01.HDTV"))
-                  .Returns((Series)null);
+                  .Setup(s => s.GetSeriesMatch("Drone.S01E01.HDTV"))
+                  .Returns(new FindSeriesResult(null, SeriesMatchType.Title));
 
             Subject.Check(_trackedDownload);
 
@@ -295,6 +295,42 @@ namespace NzbDrone.Core.Test.Download.CompletedDownloadServiceTests
 
             Mocker.GetMock<ISearchForNewSeries>()
                   .Verify(v => v.SearchForNewSeries(It.IsAny<string>()), Times.Never());
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void should_block_ambiguous_download_before_searching_for_a_new_series(bool ambiguousTitle)
+        {
+            GivenGoldLandDownload();
+            GivenAutomaticImportCanAddSeries();
+
+            var matches = new List<Series>
+            {
+                new Series { Id = 1, Title = "Gold Land (2020)" },
+                new Series { Id = 2, Title = "Gold Land (2026)" }
+            };
+
+            _trackedDownload.RemoteEpisode.Series = null;
+            if (ambiguousTitle)
+            {
+                Mocker.GetMock<IParsingService>()
+                      .Setup(s => s.GetSeriesMatch(_trackedDownload.DownloadItem.Title))
+                      .Returns(new FindSeriesResult(null, SeriesMatchType.Title) { AmbiguousSeries = matches });
+            }
+            else
+            {
+                _trackedDownload.RemoteEpisode.AmbiguousSeries = matches;
+            }
+
+            Subject.Check(_trackedDownload);
+
+            AssertImportBlocked();
+            _trackedDownload.StatusMessages.Should().ContainSingle()
+                .Which.Messages.Should().ContainSingle().Which.Should().Contain("Matches multiple series: Gold Land (2020), Gold Land (2026)");
+            Mocker.GetMock<ISearchForNewSeries>()
+                  .Verify(v => v.SearchForNewSeries(It.IsAny<string>()), Times.Never());
+            Mocker.GetMock<IAddSeriesService>()
+                  .Verify(v => v.AddSeries(It.IsAny<Series>()), Times.Never());
         }
 
         [Test]

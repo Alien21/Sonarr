@@ -39,5 +39,6 @@ public enum ImportRejectionReason
     NotCustomFormatUpgrade,
     DualAudioUpgradeManualReview,
     NotCustomFormatUpgradeAfterRename,
-    MultiSeason
+    MultiSeason,
+    MultipleSeries
 }
